@@ -10,7 +10,7 @@ const choice = (id, label, source) => required(id, label, { source })
 const date = required('date', 'Date', { type: 'date' })
 const quantity = required('quantity', 'Quantity', { type: 'number', min: 0, step: '0.001' })
 const item = choice('item', 'Item', '/master/item')
-const documentNumber = field('documentNumber', 'Document no.')
+const documentNumber = field('documentNumber', 'Document no.', { apiRequired: true })
 const remark = field('remark', 'Remark', { type: 'textarea' })
 
 export const lineFields = [
@@ -30,8 +30,8 @@ const transactions = Object.fromEntries([
   lines: true,
   columns: ['date', 'estimate', 'party', 'book'],
   before: [section('Entry details', [
-    date, field('estimate', 'Esti. No.'), number('creditDays', 'Credit days', '1'),
-    choice('party', 'Party', '/master/accounts'), field('book', 'Book', { source: '/master/accounts' }),
+    date, field('estimate', 'Esti. No.', { apiRequired: true }), number('creditDays', 'Credit days', '1'),
+    choice('party', 'Party', '/master/accounts'), field('book', 'Book', { source: '/master/accounts', apiRequired: true }),
   ])],
   after: [
     section('Transport and billing', [
@@ -123,7 +123,7 @@ const records = {
     columns: ['date', 'name', 'kind', 'amount'],
     before: [
       section('Receipt / payment details', [
-        date, choice('name', 'Name', '/master/accounts'), field('book', 'Cash / Bank account', { source: '/master/accounts' }),
+        date, choice('name', 'Name', '/master/accounts'), field('book', 'Cash / Bank account', { source: '/master/accounts', apiRequired: true }),
         number('closingBalance', 'Closing balance'), required('amount', 'Amount', { type: 'number', step: '0.01', min: 0 }),
         select('kind', 'Receipt / Payment', ['Receipt', 'Payment'], true), field('remark', 'Remark', { type: 'textarea' }),
       ]),
@@ -151,7 +151,7 @@ const records = {
     name: 'Production entry',
     columns: ['date', 'documentNumber', 'issueTo', 'item', 'kind', 'quantity'],
     before: [
-      section('Document details', [date, documentNumber, field('issueTo', 'Issue to', { source: '/master/accounts' })]),
+      section('Document details', [date, documentNumber, field('issueTo', 'Issue to', { source: '/master/accounts', apiRequired: true })]),
       section('Production details', [
         item, quantity, number('pieces', 'Pcs', '1'),
         select('kind', 'Receipt / Issue', ['Receipt', 'Issue'], true), remark,

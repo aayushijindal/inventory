@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Eye, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { useSession } from '../context/session'
 import { changeRecords, readRecords, watchRecords } from '../services/records'
+import { apiMessage, djangoEnabled } from '../services/api'
+import { apiField, deleteRemote, getRemote, listRemote, saveRemote } from '../services/djangoRecords'
 import RecordForm from '../components/records/RecordForm'
 
 function formatCell(value, field) {
@@ -11,7 +13,7 @@ function formatCell(value, field) {
   return value
 }
 
-function RecordDialog({ dialog, schema, userId, onSave, onRemove, onClose, busy, error }) {
+function RecordDialog({ path, dialog, schema, userId, onSave, onRemove, onClose, busy, error, fieldErrors }) {
   const element = useRef(null)
   useEffect(() => {
     const dialogElement = element.current
@@ -37,7 +39,7 @@ function RecordDialog({ dialog, schema, userId, onSave, onRemove, onClose, busy,
             <button type="button" className="action-button danger" onClick={onRemove} disabled={busy}>{busy ? 'Deleting…' : 'Delete record'}</button>
           </div>
         </>
-      ) : <RecordForm schema={schema} userId={userId} mode={dialog.mode} record={dialog.record} onSave={onSave} onClose={onClose} busy={busy} error={error} />}
+      ) : <RecordForm path={path} schema={schema} userId={userId} mode={dialog.mode} record={dialog.record} onSave={onSave} onClose={onClose} busy={busy} error={error} fieldErrors={fieldErrors} />}
     </dialog>
   )
 }
@@ -54,8 +56,42 @@ export default function RecordsPage({ path, schema }) {
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState('')
   const [notice, setNotice] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
+  const [loading, setLoading] = useState(djangoEnabled)
+  const [opening, setOpening] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [count, setCount] = useState(0)
+  const [reload, setReload] = useState(0)
+  const searchTerm = query.trim()
+  const ordering = sort ? (sort.direction < 0 ? '-' : '') + apiField(path, sort.field.id) : undefined
 
   useEffect(() => {
+    if (!djangoEnabled) return
+    const controller = new AbortController()
+    setLoading(true)
+    setLoadError('')
+    const timer = setTimeout(async () => {
+      try {
+        const { count, records } = await listRemote(path, schema, { search: searchTerm, ordering, page, pageSize }, controller.signal)
+        if (controller.signal.aborted) return
+        setRecords(records)
+        setCount(count)
+      } catch (error) {
+        if (controller.signal.aborted) return
+        if (error.response?.status === 404 && page > 1) {
+          setPage((previous) => Math.max(1, previous - 1))
+        } else {
+          setLoadError(apiMessage(error, 'Could not load records.'))
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
+    }, 180)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [path, schema, searchTerm, ordering, page, pageSize, reload, user.id])
+
+  useEffect(() => {
+    if (djangoEnabled) return
     function load() {
       try {
         setRecords(readRecords(user.id, path))
@@ -70,12 +106,12 @@ export default function RecordsPage({ path, schema }) {
 
   const fields = schema.before.flatMap(({ fields }) => fields)
   const columns = schema.columns.map((id) => fields.find((field) => field.id === id))
-  const searchTerm = query.trim().toLowerCase()
-  const filtered = records.filter((record) => !searchTerm || fields.some((field) =>
-    String(record[field.id] ?? '').toLowerCase().includes(searchTerm) ||
-    formatCell(record[field.id], field).toLowerCase().includes(searchTerm),
-  ) || record.rows?.some((row) => row.item.toLowerCase().includes(searchTerm)))
-  if (sort) {
+  const localSearch = searchTerm.toLowerCase()
+  const filtered = djangoEnabled ? records : records.filter((record) => !localSearch || fields.some((field) =>
+    String(record[field.id] ?? '').toLowerCase().includes(localSearch) ||
+    formatCell(record[field.id], field).toLowerCase().includes(localSearch),
+  ) || record.rows?.some((row) => row.item.toLowerCase().includes(localSearch)))
+  if (sort && !djangoEnabled) {
     filtered.sort((left, right) => {
       const a = left[sort.field.id] ?? ''
       const b = right[sort.field.id] ?? ''
@@ -83,15 +119,49 @@ export default function RecordsPage({ path, schema }) {
       return order * sort.direction
     })
   }
-  const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
-  const currentPage = Math.min(page, pages)
+  const total = djangoEnabled ? count : filtered.length
+  const pages = Math.max(1, Math.ceil(total / pageSize))
+  const currentPage = djangoEnabled ? page : Math.min(page, pages)
   const start = (currentPage - 1) * pageSize
-  const visible = filtered.slice(start, start + pageSize)
+  const visible = djangoEnabled ? (loading || loadError ? [] : records) : filtered.slice(start, start + pageSize)
 
-  function open(mode, record) {
+  async function open(mode, record) {
     setError('')
+    setFieldErrors({})
+    setActionError('')
     setNotice('')
+    if (djangoEnabled && (mode === 'view' || mode === 'edit')) {
+      setOpening(true)
+      try {
+        record = await getRemote(path, schema, record.id)
+      } catch (error) {
+        setActionError(apiMessage(error, 'Could not load the selected record.'))
+        return
+      } finally {
+        setOpening(false)
+      }
+    }
     setDialog({ mode, record })
+  }
+
+  async function commitRemote(action, message) {
+    setBusy(true)
+    setError('')
+    setFieldErrors({})
+    try {
+      await action()
+      setDialog(null)
+      setNotice(message)
+      setReload((previous) => previous + 1)
+    } catch (error) {
+      const fallback = dialog.mode === 'edit' && error.response?.status === 409
+        ? 'This record changed. Close the form and reopen it to load the current version.'
+        : 'Could not complete the request. Check the list before retrying if the connection dropped.'
+      setError(apiMessage(error, fallback))
+      setFieldErrors(error.response?.data?.errors ?? {})
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function commit(change, message) {
@@ -110,6 +180,7 @@ export default function RecordsPage({ path, schema }) {
   }
 
   function save(values) {
+    if (djangoEnabled) return commitRemote(() => saveRemote(path, schema, values, dialog.record), dialog.record ? 'Record updated.' : 'Record added.')
     if (dialog.mode === 'create') {
       const record = { ...values, id: crypto.randomUUID(), revision: crypto.randomUUID() }
       return commit((current) => [record, ...current], 'Record added.')
@@ -122,6 +193,7 @@ export default function RecordsPage({ path, schema }) {
   }
 
   function remove() {
+    if (djangoEnabled) return commitRemote(() => deleteRemote(path, dialog.record.id), 'Record deleted.')
     const previous = dialog.record
     return commit((current) => {
       if (!current.some(({ id, revision }) => id === previous.id && revision === previous.revision)) throw new Error('Record changed')
@@ -133,9 +205,11 @@ export default function RecordsPage({ path, schema }) {
     <section className="content-card records-card" aria-label={schema.name + ' records'}>
       <div className="records-toolbar">
         <label className="record-search"><Search size={17} aria-hidden="true" /><input aria-label="Search records" placeholder="Search records…" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1) }} /></label>
-        <button type="button" className="action-button primary" onClick={() => open('create')} disabled={Boolean(loadError)}><Plus size={17} aria-hidden="true" /> Add {schema.name.toLowerCase()}</button>
+        <button type="button" className="action-button primary" onClick={() => open('create')} disabled={opening || Boolean(loadError)}><Plus size={17} aria-hidden="true" /> Add {schema.name.toLowerCase()}</button>
       </div>
-      {loadError && <p className="record-notice form-error" role="alert">{loadError}</p>}
+      {loadError && <div className="record-notice form-error" role="alert">{loadError} {djangoEnabled && <button type="button" className="action-button" onClick={() => setReload((previous) => previous + 1)}>Retry</button>}</div>}
+      {actionError && <p className="record-notice form-error" role="alert">{actionError}</p>}
+      {opening && <p className="record-notice" role="status">Loading record…</p>}
       {notice && <p className="record-notice" role="status">{notice}</p>}
       <div className="table-scroll">
         <table className="data-table">
@@ -153,29 +227,29 @@ export default function RecordsPage({ path, schema }) {
           <tbody>
             {visible.map((record) => (
               <tr key={record.id}>
-                {columns.map((field) => <td key={field.id} className={field.type === 'number' ? 'numeric' : undefined}>{formatCell(record[field.id], field)}</td>)}
+                {columns.map((field) => <td key={field.id} className={field.type === 'number' ? 'numeric' : undefined}>{formatCell(record.labels?.[field.id] ?? record[field.id], field)}</td>)}
                 <td>
                   <div className="record-actions">
-                    <button type="button" className="record-icon" aria-label="View record" title="View" onClick={() => open('view', record)}><Eye size={16} aria-hidden="true" /></button>
-                    <button type="button" className="record-icon" aria-label="Edit record" title="Edit" onClick={() => open('edit', record)}><Pencil size={16} aria-hidden="true" /></button>
-                    <button type="button" className="record-icon danger-text" aria-label="Delete record" title="Delete" onClick={() => open('delete', record)}><Trash2 size={16} aria-hidden="true" /></button>
+                    <button type="button" className="record-icon" aria-label="View record" title="View" disabled={opening} onClick={() => open('view', record)}><Eye size={16} aria-hidden="true" /></button>
+                    <button type="button" className="record-icon" aria-label="Edit record" title="Edit" disabled={opening} onClick={() => open('edit', record)}><Pencil size={16} aria-hidden="true" /></button>
+                    <button type="button" className="record-icon danger-text" aria-label="Delete record" title="Delete" disabled={opening} onClick={() => open('delete', record)}><Trash2 size={16} aria-hidden="true" /></button>
                   </div>
                 </td>
               </tr>
             ))}
-            {!visible.length && <tr><td className="empty-records" colSpan={columns.length + 1}>{searchTerm ? 'No matching records.' : 'No records yet.'}</td></tr>}
+            {!visible.length && !loadError && <tr><td className="empty-records" colSpan={columns.length + 1}>{loading ? 'Loading records…' : searchTerm ? 'No matching records.' : 'No records yet.'}</td></tr>}
           </tbody>
         </table>
       </div>
       <div className="records-pagination">
-        <span>{filtered.length ? (start + 1) + '–' + (start + visible.length) + ' of ' + filtered.length : '0 records'}</span>
+        <span>{loading || loadError ? '' : total ? (start + 1) + '–' + (start + visible.length) + ' of ' + total : '0 records'}</span>
         <div>
           <label>Rows per page <select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}><option>20</option><option>50</option><option>100</option></select></label>
-          <button type="button" className="record-icon" aria-label="Previous page" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={18} aria-hidden="true" /></button>
-          <button type="button" className="record-icon" aria-label="Next page" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)}><ChevronRight size={18} aria-hidden="true" /></button>
+          <button type="button" className="record-icon" aria-label="Previous page" disabled={loading || currentPage <= 1} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={18} aria-hidden="true" /></button>
+          <button type="button" className="record-icon" aria-label="Next page" disabled={loading || currentPage >= pages} onClick={() => setPage(currentPage + 1)}><ChevronRight size={18} aria-hidden="true" /></button>
         </div>
       </div>
-      {dialog && <RecordDialog dialog={dialog} schema={schema} userId={user.id} busy={busy} error={error} onSave={save} onRemove={remove} onClose={() => setDialog(null)} />}
+      {dialog && <RecordDialog path={path} dialog={dialog} schema={schema} userId={user.id} busy={busy} error={error} fieldErrors={fieldErrors} onSave={save} onRemove={remove} onClose={() => setDialog(null)} />}
     </section>
   )
 }

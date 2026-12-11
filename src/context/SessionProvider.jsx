@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { refreshSession, renewActiveSession, signOut, subscribeToSession } from '../services/api'
+import { djangoEnabled, restoreSession, renewActiveSession, signOut, subscribeToSession } from '../services/api'
 import { SessionContext } from './session'
 
-const demoAvailable = import.meta.env.DEV && !import.meta.env.VITE_API_BASE_URL
+const demoAvailable = import.meta.env.DEV && !djangoEnabled
 const demoKey = 'first-accounts:demo-session'
 const demoUser = { id: 'local-demo', name: 'Demo User', email: '' }
 
@@ -23,7 +23,7 @@ export default function SessionProvider({ children }) {
     if (demo) return
     let active = true
     const unsubscribe = subscribeToSession(setUser)
-    refreshSession().catch(() => {}).finally(() => { if (active) setLoading(false) })
+    restoreSession().catch(() => {}).finally(() => { if (active) setLoading(false) })
     function renew() {
       if (document.visibilityState === 'visible') renewActiveSession()?.catch(() => {})
     }

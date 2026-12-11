@@ -1,6 +1,9 @@
 import axios from 'axios'
 
-const config = { baseURL: import.meta.env.VITE_API_BASE_URL || '/api', withCredentials: true }
+const baseURL = import.meta.env.VITE_API_BASE_URL?.trim()
+export const djangoEnabled = Boolean(baseURL)
+const throughDevProxy = import.meta.env.DEV && import.meta.env.VITE_API_DEV_PROXY === 'true'
+const config = { baseURL: throughDevProxy ? '/api' : baseURL || '/api', withCredentials: true, timeout: 15000 }
 const auth = axios.create(config)
 export const api = axios.create(config)
 
@@ -18,6 +21,14 @@ function withSessionLock(task) {
   return navigator.locks ? navigator.locks.request('first-accounts-refresh', task) : task()
 }
 
+async function authPost(path, data, headers = {}) {
+  if (djangoEnabled) {
+    const response = await auth.get('/auth/csrf')
+    headers = { ...headers, 'X-CSRFToken': response.data.csrfToken }
+  }
+  return auth.post(path, data, { headers })
+}
+
 function publish(session) {
   token = session?.accessToken
   expiresAt = session?.expiresAt
@@ -32,11 +43,11 @@ export function subscribeToSession(listener) {
 
 export function refreshSession() {
   if (!refreshing) {
-    const request = withSessionLock(() => auth.post('/auth/refresh'))
+    const request = withSessionLock(() => authPost('/auth/refresh'))
     refreshing = request
       .then(({ data }) => publish(data))
       .catch((error) => {
-        if (error.response?.status === 401) publish(null)
+        if (djangoEnabled || error.response?.status === 401) publish(null)
         throw error
       })
       .finally(() => { refreshing = undefined })
@@ -50,14 +61,22 @@ export function renewActiveSession() {
   }
 }
 
+export async function restoreSession() {
+  const session = await refreshSession()
+  if (!djangoEnabled) return session
+  const { data } = await auth.get('/auth/me', { headers: { Authorization: 'Bearer ' + session.accessToken } })
+  if (token === session.accessToken) return publish({ ...session, user: data.user })
+  return session
+}
+
 export async function signIn(mode, fields) {
-  const { data } = await withSessionLock(() => auth.post('/auth/' + mode, fields))
+  const { data } = await withSessionLock(() => authPost('/auth/' + mode, fields))
   return publish(data)
 }
 
 export async function signOut() {
   await refreshing?.catch(() => {})
-  await withSessionLock(() => auth.post('/auth/logout', undefined, { headers: token ? { Authorization: 'Bearer ' + token } : {} }))
+  await withSessionLock(() => authPost('/auth/logout', undefined, token ? { Authorization: 'Bearer ' + token } : {}))
   publish(null)
   sessionEvents?.postMessage('logout')
 }
@@ -69,7 +88,7 @@ api.interceptors.request.use((request) => {
 
 api.interceptors.response.use(undefined, async (error) => {
   const request = error.config
-  if (error.response?.status !== 401 || !request || request.sessionRetried) throw error
+  if (error.response?.status !== 401 || !request || request.sessionRetried || request.signal?.aborted) throw error
   request.sessionRetried = true
   if (!token || request.headers.get('Authorization') === 'Bearer ' + token) await refreshSession()
   return api(request)
