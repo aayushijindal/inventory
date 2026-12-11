@@ -1,9 +1,10 @@
 import axios from 'axios'
 
 const baseURL = import.meta.env.VITE_API_BASE_URL?.trim()
-export const djangoEnabled = Boolean(baseURL)
-const throughDevProxy = import.meta.env.DEV && import.meta.env.VITE_API_DEV_PROXY === 'true'
-const config = { baseURL: throughDevProxy ? '/api' : baseURL || '/api', withCredentials: true, timeout: 15000 }
+const vercelProxy = import.meta.env.MODE === 'vercel'
+export const djangoEnabled = Boolean(baseURL || vercelProxy)
+const throughProxy = vercelProxy || (import.meta.env.DEV && import.meta.env.VITE_API_DEV_PROXY === 'true')
+const config = { baseURL: throughProxy ? '/api' : baseURL || '/api', withCredentials: true, timeout: 15000 }
 const auth = axios.create(config)
 export const api = axios.create(config)
 

@@ -1,6 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "rewrites": [
-    { "source": "/(.*)", "destination": "/index.html" }
+  "buildCommand": "npm run build -- --mode vercel",
+  "routes": [
+    { "src": "/api/((?:auth|master|entries)/[A-Za-z0-9/-]+)", "dest": "/api/render?resource=$1" },
+    { "handle": "filesystem" },
+    { "src": "/(.*)", "methods": ["GET", "HEAD"], "dest": "/index.html" }
   ]
 }
